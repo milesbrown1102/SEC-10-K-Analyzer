@@ -7,7 +7,7 @@ const API = "http://127.0.0.1:8000";
 const apiPrefixes = [
   "/opportunities", "/company", "/prices", "/scanner", "/institutions", "/insiders",
   "/radar", "/radar-backtest", "/backtest", "/historical", "/universe", "/health",
-  "/search", "/schedule",
+  "/search", "/schedule", "/alerts", "/follows",
 ];
 
 export default defineConfig({

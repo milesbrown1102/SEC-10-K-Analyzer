@@ -27,7 +27,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from . import (
-    aftermath, backtest, bottleneck_detector, company_profile, db, historical_pipeline, industry_radar, insider_trading,
+    aftermath, alerts, backtest, bottleneck_detector, company_profile, db, historical_pipeline, industry_radar, insider_trading,
     opportunities,
     institutional_holdings, point_in_time, radar_backtest, scanner_pipeline, scoring, sec_utils,
 )
@@ -603,6 +603,82 @@ def prices(ticker: str, years: float = 3.0):
     if not data:
         raise HTTPException(status_code=404, detail=f"No price history for '{ticker}'")
     return {"ticker": ticker.upper(), "prices": data, "spy": series("SPY")}
+
+
+# =============================================================================
+# Alerts — the live filing monitor and its follow list.
+# =============================================================================
+
+class FollowRequest(BaseModel):
+    cik: str
+    name: str
+    kind: str
+    ticker: Optional[str] = None
+
+
+class ReadRequest(BaseModel):
+    id: Optional[int] = None
+
+
+@app.get("/alerts")
+def get_alerts(limit: int = 100, importance: Optional[str] = None):
+    return alerts.list_alerts(limit, importance)
+
+
+@app.get("/alerts/unread")
+def alerts_unread():
+    return alerts.unread_count()
+
+
+@app.get("/alerts/status")
+def alerts_status():
+    return alerts.monitor_status()
+
+
+@app.post("/alerts/read")
+def alerts_read(req: ReadRequest):
+    alerts.mark_read(req.id)
+    return alerts.unread_count()
+
+
+@app.get("/alerts/{alert_id}")
+def get_alert(alert_id: int):
+    alert = alerts.get_alert(alert_id)
+    if not alert:
+        raise HTTPException(status_code=404, detail="No such alert")
+    return alert
+
+
+@app.get("/follows")
+def get_follows():
+    return alerts.list_follows()
+
+
+@app.get("/follows/search")
+def search_follows(q: str):
+    return alerts.search_followable(q, sec_utils.make_sec_session())
+
+
+@app.post("/follows")
+def add_follow(req: FollowRequest):
+    session = sec_utils.make_sec_session()
+    aliases: List[str] = []
+    if req.kind == "company" and req.ticker:
+        aliases = aftermath.aliases_for(req.ticker.upper(), req.cik.zfill(10), session)
+    elif req.kind == "fund":
+        aliases = [req.name]
+    alerts.add_follow(req.cik, req.name, req.kind, req.ticker, aliases)
+    return alerts.list_follows()
+
+
+@app.delete("/follows/{cik}")
+def delete_follow(cik: str):
+    alerts.remove_follow(cik)
+    return alerts.list_follows()
+
+
+if os.environ.get("SEC_ANALYZER_MONITOR", "on") != "off":
+    alerts.start_monitor()
 
 
 # =============================================================================

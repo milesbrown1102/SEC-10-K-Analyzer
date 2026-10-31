@@ -22,6 +22,7 @@ backend/
   point_in_time.py         "what was known on date X" data layer (Pass 5)
   backtest.py              quarterly backtest of the buy score (Pass 5)
   industry_radar.py        SEC full-text-search industry radar (Pass 6)
+  alerts.py                live filing monitor, briefs, notifications (Pass 9)
   radar_backtest.py        does new tightness language precede returns? (Pass 7)
   insider_trading.py       Form 4 open-market insider purchases (Pass 7)
   aftermath.py             what happened in the 12 months after a 10-K (Pass 7)

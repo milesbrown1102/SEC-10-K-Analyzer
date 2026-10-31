@@ -10,6 +10,7 @@ const SmartMoney = lazy(() => import("./pages/SmartMoney"));
 const Radar = lazy(() => import("./pages/Radar"));
 const Scanner = lazy(() => import("./pages/Scanner"));
 const TrackRecord = lazy(() => import("./pages/TrackRecord"));
+const Alerts = lazy(() => import("./pages/Alerts"));
 
 export default function App() {
   return (
@@ -23,6 +24,8 @@ export default function App() {
           <Route path="/radar" element={<Radar />} />
           <Route path="/scanner" element={<Scanner />} />
           <Route path="/track-record" element={<TrackRecord />} />
+          <Route path="/alerts" element={<Alerts />} />
+          <Route path="/alerts/:id" element={<Alerts />} />
           <Route path="*" element={<div className="card card-pad">Page not found. <Link to="/" className="link">Go to overview</Link></div>} />
         </Routes>
       </Suspense>

@@ -1,5 +1,28 @@
 # SEC 10-K Analyzer — Changes
 
+## Pass 9: live alerts
+
+- **`backend/alerts.py`** — every 45 seconds reads EDGAR's all-filers feed
+  and matches every party by CIK against the follow list (companies,
+  funds, and people: any SEC filer, searched by name). Also reads every
+  new 8-K in the market for a followed name acting as investor or
+  counterparty, which is how giants' deals surface. Catches up after
+  downtime from each follow's filing list.
+- **Briefs by form:** 13F (new, added, exits), Form 4 (open-market buy or
+  sale, pre-set plan or not), 8-K (items, agreement type), 10-K/10-Q
+  (scarcity and bottleneck language), 13D/13G, offerings.
+- **Importance and verdict:** routine filings never interrupt. Verdicts
+  come from the balance of evidence (Worth researching / Mixed / Be
+  careful / Nothing actionable), never "buy", don't rest on the unproven
+  score, and a sale can't be a green light. Price at alert is stored, so
+  each alert's outcome is visible.
+- **Delivery:** Alerts page and bell, Windows notifications, optional
+  email (ALERT_EMAIL_TO, SMTP_HOST, SMTP_USER, SMTP_PASSWORD).
+- Limits: filers have legal delays (Form 4 two business days, 8-K four,
+  13F 45 days); runs only while the backend runs; catch-up doesn't scan
+  other companies' 8-Ks; Congress trades aren't SEC filings. Tests:
+  `test_alerts.py`.
+
 ## Pass 8: web app (now named Milestone; first shipped as "Chokepoint"), deal amounts and reasons, "what's next"
 
 - **Web app (`web/`, served at http://127.0.0.1:8000/app)** — React +

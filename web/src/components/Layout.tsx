@@ -1,9 +1,9 @@
 import { ReactNode, useEffect, useRef, useState } from "react";
-import { NavLink, useNavigate } from "react-router-dom";
+import { Link, NavLink, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import clsx from "clsx";
 import {
-  Activity, Building2, Compass, FlaskConical, LayoutDashboard, Menu, Radar, Search, Users, X,
+  Activity, Bell, Building2, Compass, FlaskConical, LayoutDashboard, Menu, Radar, Search, Users, X,
 } from "lucide-react";
 import { api } from "../lib/api";
 import { BRAND } from "../lib/format";
@@ -11,6 +11,7 @@ import { Disclaimer } from "./ui";
 
 const NAV = [
   { to: "/", label: "Overview", icon: LayoutDashboard, end: true },
+  { to: "/alerts", label: "Alerts", icon: Bell },
   { to: "/industries", label: "What's next", icon: Compass },
   { to: "/smart-money", label: "Smart money", icon: Users },
   { to: "/radar", label: "Scarcity radar", icon: Radar },
@@ -82,6 +83,17 @@ export function TickerSearch({ autoFocus, onDone, big }: { autoFocus?: boolean; 
   );
 }
 
+function AlertBell() {
+  const unread = useQuery({ queryKey: ["unread"], queryFn: () => api<{ unread: number }>("/alerts/unread"), refetchInterval: 30_000 });
+  const n = unread.data?.unread ?? 0;
+  return (
+    <Link to="/alerts" aria-label={n ? `${n} unread alerts` : "Alerts"} className="btn-ghost relative h-10 w-10 shrink-0 justify-center px-0">
+      <Bell size={17} />
+      {n > 0 && <span className="absolute -right-1.5 -top-1.5 grid h-5 min-w-5 place-items-center rounded-full bg-accent px-1 text-[11px] font-semibold tabular text-white">{n > 99 ? "99+" : n}</span>}
+    </Link>
+  );
+}
+
 export default function Layout({ children }: { children: ReactNode }) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const nav = (
@@ -110,7 +122,7 @@ export default function Layout({ children }: { children: ReactNode }) {
         <div className="mx-auto flex h-16 max-w-7xl items-center gap-4 px-4 sm:px-6">
           <button className="btn-ghost px-2.5 lg:hidden" onClick={() => setMobileOpen(true)} aria-label="Open menu"><Menu size={18} /></button>
           <div className="lg:hidden"><Logo /></div>
-          <div className="ml-auto w-full max-w-md"><TickerSearch /></div>
+          <div className="ml-auto flex w-full max-w-md items-center gap-3"><TickerSearch /><AlertBell /></div>
         </div>
       </header>
 

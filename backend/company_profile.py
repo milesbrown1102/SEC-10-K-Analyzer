@@ -28,7 +28,7 @@ from . import (
 )
 from universal_section_extractor import extract_all_sections
 
-PROFILE_VERSION = "v3"
+PROFILE_VERSION = "v5"
 
 
 def _plus(d: str, days: int) -> str:
@@ -49,7 +49,7 @@ def describe(cik: str, session: requests.Session) -> Optional[Dict]:
         prospectus = True
     if not f:
         return None
-    key = f"v2_{cik}_{f['accession_number']}"
+    key = f"v3_{cik}_{f['accession_number']}"
     cached = db.cache_get("company_description", key, ttl_seconds=None)
     if cached is not None:
         return cached
@@ -61,7 +61,8 @@ def describe(cik: str, session: requests.Session) -> Optional[Dict]:
         business = extract_all_sections(text, max_chars=60000).get("business", "")
     sentences = [s for s in bottleneck_detector._sentences(business)
                  if 80 <= len(s) <= 600 and re.search(r"(?i)\b(?:we|our|the company)\b", s)
-                 and not re.search(r"(?i)forward-looking|table of contents|item\s+1", s)]
+                 and not re.search(r"(?i)forward-looking|table of contents|item\s+1|unless otherwise|refer to|"
+                                   r"annual report on form|quarterly reports? on form|our website|incorporated by reference", s)]
     summary = " ".join(sentences[:3])
     # Drop a leading section heading that ran into the first sentence ("BUSINESS Overview We are...").
     summary = re.sub(r"^(?:[A-Z][A-Z&\s]{3,}\s+)?(?:Overview|General|Our Company|Business)\s+(?=[A-Z])", "", summary)
@@ -162,7 +163,7 @@ def build_case(p: Dict) -> Dict:
             con.append(f"Expensive for its growth (price/sales {1 / v['sales_yield']:.1f}x with "
                        f"{v['revenue_growth_annual']:+.0f}% annual revenue growth).")
     elif v.get("revenue_growth_annual") is not None and v["revenue_growth_annual"] <= 0:
-        con.append(f"Annual revenue fell {v['revenue_growth_annual']:.0f}% in its last fiscal year.")
+        con.append(f"Annual revenue fell {abs(v['revenue_growth_annual']):.1f}% in its last fiscal year.")
     if v.get("earnings_yield") is not None and v["earnings_yield"] < 0:
         con.append("Not profitable in its last fiscal year.")
     elif v.get("earnings_yield"):
@@ -190,8 +191,11 @@ def build_case(p: Dict) -> Dict:
                    f"90 days (${ins['total_value']:,.0f}).")
     for g in (p.get("connections") or {}).get("giants", []):
         if g["relationship"] == "invested":
-            pro.append(f"{g['giant']} invested in it"
-                       + (f" (${g['amount_usd'] / 1e9:,.2f}B)" if g.get("amount_usd") else "") + f", {g['date']}.")
+            amount = f"${g['amount_usd'] / 1e9:,.2f}B" if g.get("amount_usd") else None
+            # A 13F shows what a stake is worth now, not what was paid for it.
+            pro.append(f"{g['giant']} holds a new stake" + (f" worth {amount}" if amount else "") + f" ({g['date']} 13F)."
+                       if g.get("source") == "13F" else
+                       f"{g['giant']} invested in it" + (f" ({amount})" if amount else "") + f", {g['date']}.")
     if stock.get("above_200sma") is False:
         con.append("The stock is below its 200-day average (downtrend).")
     elif stock.get("above_200sma"):
