@@ -12,8 +12,17 @@ const TONE: Record<string, "good" | "warn" | "bad" | "neutral"> = { good: "good"
 
 const formLabel = (f: string) => (/^\d/.test(f) && f.length <= 3 ? `Form ${f}` : f);
 
+/** When the SEC published it — not when Milestone noticed, which can be much later after downtime. */
+function filedWhen(a: any): string {
+  if (!a.filed_at) return "Filed date unknown";
+  const d = new Date(a.filed_at);
+  const s = (Date.now() - d.getTime()) / 1000;
+  if (s < 86400) return `Filed ${ago(d.getTime() / 1000)}`;
+  return `Filed ${d.toLocaleDateString(undefined, { month: "short", day: "numeric" })}, ${d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`;
+}
+
 function latency(a: any): string | null {
-  if (!a.filed_at || a.filed_at.length <= 10 || a.match_type === "catch_up") return null;
+  if (!a.filed_at || a.filed_at.length <= 10) return null;
   const s = a.detected_at - new Date(a.filed_at).getTime() / 1000;
   if (s < 0 || s > 6 * 3600) return null;
   return s < 90 ? `caught ${Math.max(1, Math.round(s))}s after publication` : `caught ${Math.round(s / 60)} min after publication`;
@@ -67,7 +76,7 @@ export default function Alerts() {
                       <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-ink-3">
                         {a.status === "analyzing" ? <span className="inline-flex items-center gap-1"><Loader2 size={12} className="animate-spin" />Reading the filing…</span>
                           : a.brief?.verdict && <Badge tone={TONE[a.brief.verdict.tone]}>{a.brief.verdict.label}</Badge>}
-                        <span>{formLabel(a.form)}</span><span>{ago(a.detected_at)}</span>
+                        <span>{formLabel(a.form)}</span><span>{filedWhen(a)}</span>
                       </div>
                     </div>
                   </div>
@@ -95,7 +104,7 @@ function Brief({ a }: { a: any }) {
         {v && <Badge tone={TONE[v.tone]}>{v.label}</Badge>}
         <Badge>{formLabel(a.form)}</Badge>
         {a.match_type === "named_in_8k" && <Badge tone="accent">Found in {a.filer_name}'s filing</Badge>}
-        <span className="text-xs text-ink-3">{new Date(a.detected_at * 1000).toLocaleString()}{lat ? ` · ${lat}` : ""}</span>
+        <span className="text-xs text-ink-3">{filedWhen(a)} · {lat ?? `found by Milestone ${ago(a.detected_at)}`}</span>
       </div>
       <h2 className="mt-3 text-xl font-semibold leading-snug">{b.headline}</h2>
       {v?.why && <p className="mt-2 text-sm text-ink-3">{v.why}</p>}

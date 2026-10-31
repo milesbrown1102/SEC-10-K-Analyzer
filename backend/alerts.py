@@ -805,7 +805,7 @@ def catch_up(session: requests.Session) -> int:
             acc = rec["accessionNumber"][i]
             if form in FORMS:
                 x = filings.setdefault(acc, {
-                    "accession": acc, "form": form, "filed_at": rec["filingDate"][i], "parties": [],
+                    "accession": acc, "form": form, "filed_at": rec["acceptanceDateTime"][i], "parties": [],
                     "url": f"https://www.sec.gov/Archives/edgar/data/{f['cik'].lstrip('0')}/{acc.replace('-', '')}/{acc}-index.htm"})
                 x["parties"].append({"name": f["name"], "cik": f["cik"], "role": "Filer"})
     with db._connect() as conn:
