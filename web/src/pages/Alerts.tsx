@@ -108,6 +108,16 @@ function Brief({ a }: { a: any }) {
       </div>
       <h2 className="mt-3 text-xl font-semibold leading-snug">{b.headline}</h2>
       {v?.why && <p className="mt-2 text-sm text-ink-3">{v.why}</p>}
+      {b.takeaway && (
+        <div className="mt-4 rounded-xl border border-accent/25 bg-accent-soft p-4 text-sm leading-relaxed">
+          <div className="font-medium text-ink">What this means</div>
+          <p className="mt-1 text-ink-2">{b.takeaway.meaning}</p>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <div><div className="eyebrow mb-1">If you own it</div><p className="text-ink-2">{b.takeaway.if_you_own}</p></div>
+            <div><div className="eyebrow mb-1">If you're watching it</div><p className="text-ink-2">{b.takeaway.if_watching}</p></div>
+          </div>
+        </div>
+      )}
       <ul className="mt-4 space-y-2">
         {b.points.map((p: string, i: number) => <li key={i} className="flex gap-2.5 text-sm leading-relaxed text-ink-2"><span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />{p}</li>)}
       </ul>

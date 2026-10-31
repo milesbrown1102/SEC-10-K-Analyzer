@@ -71,6 +71,23 @@ def test_form4_separates_buys_sales_and_routine():
     print("PASS test_form4_separates_buys_sales_and_routine")
 
 
+def test_trade_classification_finds_the_reason():
+    base = {"plan": False, "footnotes": ""}
+    buyback = al.classify_trade(base, ["Pursuant to the share repurchase agreement with Berkshire..."], 0)
+    assert buyback["kind"] == "buyback", buyback
+    assert al.classify_trade({**base, "plan": True}, [], 0)["kind"] == "plan"
+    assert al.classify_trade({**base, "footnotes": "shares withheld to cover tax obligations"}, [], 0)["kind"] == "tax"
+    assert al.classify_trade(base, [], 5)["kind"] == "plan"  # repeated trades look routine
+    assert al.classify_trade(base, [], 0)["kind"] == "decision"
+    print("PASS test_trade_classification_finds_the_reason")
+
+
+def test_stake_change():
+    assert al.stake_change_pct({"shares_sold": 382563.0, "shares_bought": 0.0, "shares_after": 28314666.0}) == 1.3
+    assert al.stake_change_pct({"shares_sold": 100.0, "shares_bought": 0.0, "shares_after": None}) is None
+    print("PASS test_stake_change")
+
+
 def test_verdict_only_ever_says_look_closer():
     good = {"ticker": "X", "score": 10, "case_for": [1, 2, 3], "case_against": [1]}
     bad = {"ticker": "Y", "score": 90, "case_for": [1], "case_against": [1, 2, 3]}
@@ -127,6 +144,8 @@ def test_name_results_parsing():
 if __name__ == "__main__":
     test_feed_merges_parties_of_one_filing()
     test_form4_separates_buys_sales_and_routine()
+    test_trade_classification_finds_the_reason()
+    test_stake_change()
     test_verdict_only_ever_says_look_closer()
     test_matching_by_cik_and_no_duplicates()
     test_low_importance_never_notifies()

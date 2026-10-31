@@ -278,40 +278,129 @@ def _ticker_for_cik(cik: str, session: requests.Session) -> Optional[str]:
 # =============================================================================
 
 def summarize_form4(xml_text: str) -> Dict:
-    """Pure function. Who, and what they did: buys, sales, and everything else."""
+    """Pure function. Who, what they did, how much of their stake, and any stated reason."""
     root = ET.fromstring(xml_text.encode("utf-8") if isinstance(xml_text, str) else xml_text)
 
     def text(node, path):
         el = node.find(path)
         return el.text.strip() if el is not None and el.text else ""
 
-    buys = sells = 0.0
+    buys = sells = shares_bought = shares_sold = 0.0
     other = set()
+    after = None
     for tx in root.findall("nonDerivativeTable/nonDerivativeTransaction"):
         code = text(tx, "transactionCoding/transactionCode")
         try:
-            value = float(text(tx, "transactionAmounts/transactionShares/value") or 0) * \
-                float(text(tx, "transactionAmounts/transactionPricePerShare/value") or 0)
+            shares = float(text(tx, "transactionAmounts/transactionShares/value") or 0)
+            value = shares * float(text(tx, "transactionAmounts/transactionPricePerShare/value") or 0)
         except ValueError:
-            value = 0.0
+            shares = value = 0.0
         if code == "P":
             buys += value
+            shares_bought += shares
         elif code == "S":
             sells += value
+            shares_sold += shares
         else:
             other.add(code)
+        held = text(tx, "postTransactionAmounts/sharesOwnedFollowingTransaction/value")
+        if held and code in ("P", "S"):
+            after = float(held)
     rel = root.find("reportingOwner/reportingOwnerRelationship")
     title = text(rel, "officerTitle") if rel is not None else ""
     is_director = rel is not None and text(rel, "isDirector").lower() in ("1", "true")
     is_owner = rel is not None and text(rel, "isTenPercentOwner").lower() in ("1", "true")
+    footnotes = " ".join((f.text or "").strip() for f in root.findall("footnotes/footnote"))
     return {
         "owner": text(root, "reportingOwner/reportingOwnerId/rptOwnerName"),
+        "owner_cik": text(root, "reportingOwner/reportingOwnerId/rptOwnerCik"),
         "issuer": text(root, "issuer/issuerName"),
+        "issuer_cik": text(root, "issuer/issuerCik"),
         "ticker": text(root, "issuer/issuerTradingSymbol").upper() or None,
         "role": title or ("Director" if is_director else "10% owner" if is_owner else "Insider"),
-        "buys": buys, "sells": sells, "other_codes": sorted(other),
+        "buys": buys, "sells": sells, "shares_bought": shares_bought, "shares_sold": shares_sold,
+        "shares_after": after, "other_codes": sorted(other), "footnotes": footnotes,
         "plan": text(root, "aff10b5One").lower() in ("1", "true"),
     }
+
+
+def stake_change_pct(s: Dict) -> Optional[float]:
+    """Pure function. Share of the prior holding sold (or added). None if not reported."""
+    traded = s["shares_sold"] or s["shares_bought"]
+    if s["shares_after"] is None or not traded:
+        return None
+    before = s["shares_after"] + s["shares_sold"] - s["shares_bought"]
+    return round(traded / before * 100, 1) if before > 0 else None
+
+
+_REASON_CUES = re.compile(
+    r"(?i)\b(?:repurchase\s+(?:agreement|obligation)|share\s+repurchase|10b5-1|trading\s+(?:plan|arrangement)|"
+    r"secondary\s+offering|sold\s+to\s+the\s+company|estate\s+planning)\b")
+
+
+def classify_trade(s: Dict, issuer_sentences: List[str], prior_trades: int) -> Dict:
+    """
+    Pure function. Why this trade happened, as far as the documents say.
+    kind: 'buyback' (the company's own repurchase arrangement), 'plan',
+    'tax', 'estate', or 'decision' (no mechanical explanation found).
+    """
+    notes = s.get("footnotes") or ""
+    if any(re.search(r"(?i)repurchase\s+(?:agreement|obligation)|share\s+repurchase", x) for x in issuer_sentences):
+        return {"kind": "buyback", "reason": "Sold under an arrangement with the company tied to its share buyback, "
+                                             "not a decision about the stock."}
+    if s.get("plan") or re.search(r"(?i)10b5-1", notes):
+        return {"kind": "plan", "reason": "Made under a pre-set Rule 10b5-1 plan, arranged months in advance."}
+    if re.search(r"(?i)withh\w+|tax\s+(?:obligation|liabilit)|cover\s+.{0,20}tax", notes):
+        return {"kind": "tax", "reason": "Sold to cover taxes on vested stock, according to the filing's footnotes."}
+    if re.search(r"(?i)estate\s+planning|charit|gift", notes):
+        return {"kind": "estate", "reason": "Related to estate planning or charitable giving, per the filing's footnotes."}
+    if prior_trades >= 3:
+        return {"kind": "plan", "reason": f"No reason stated, but this is the {prior_trades + 1}th similar trade in a year, "
+                                          "which suggests a routine programme."}
+    return {"kind": "decision", "reason": "No plan or arrangement found in the filing or the company's recent reports, "
+                                          "so this looks like their own decision. The filing doesn't say why."}
+
+
+def _issuer_explanations(issuer_cik: str, owner: str, session: requests.Session) -> List[str]:
+    """Sentences in the company's latest 10-Q/10-K that name this holder alongside a reason."""
+    words = [w for w in re.findall(r"[A-Za-z]+", owner) if w.upper() not in ("INC", "CORP", "LLC", "LP", "CO", "THE")]
+    if not words:
+        return []
+    # Entities read in order ("Berkshire Hathaway"); people are filed LAST FIRST.
+    name = re.compile(r"(?i)\b" + re.escape(words[0]) + r"\b")
+    f = next((x for x in pit.all_filings(issuer_cik, session) if x["form"] in ("10-Q", "10-K")), None)
+    text = (sec_utils.fetch_filing_text(issuer_cik, f, session) or "") if f else ""
+    out = [x for x in bottleneck_detector._sentences(text) if name.search(x) and _REASON_CUES.search(x)]
+    return out[:3]
+
+
+def _prior_trades(s: Dict, session: requests.Session) -> List[Dict]:
+    """This holder's other trades in this stock over the past year."""
+    if not s["owner_cik"]:
+        return []
+    r = sec_utils._polite_get(session, sec_utils.SUBMISSIONS_URL.format(cik=s["owner_cik"].zfill(10)))
+    rec = r.json().get("filings", {}).get("recent", {})
+    cutoff = (datetime.now() - timedelta(days=365)).date().isoformat()
+    out, checked = [], 0
+    for i, form in enumerate(rec.get("form", [])):
+        if rec["filingDate"][i] < cutoff or checked >= 40:
+            break
+        if form != "4":
+            continue
+        checked += 1
+        acc = rec["accessionNumber"][i].replace("-", "")
+        cached = db.cache_get("form4_parsed", acc, ttl_seconds=None)
+        if cached is None:
+            doc = rec["primaryDocument"][i].split("/")[-1]
+            url = f"https://www.sec.gov/Archives/edgar/data/{s['owner_cik'].lstrip('0')}/{acc}/{doc}"
+            try:
+                cached = summarize_form4(sec_utils._polite_get(session, url).text)
+            except (requests.RequestException, ET.ParseError):
+                continue
+            db.cache_set("form4_parsed", acc, cached)
+        if cached["ticker"] == s["ticker"] and (cached["sells"] or cached["buys"]):
+            out.append({"date": rec["filingDate"][i], "sold": cached["sells"], "bought": cached["buys"]})
+    return out[1:] if out else []  # newest entry is this filing
 
 
 def _brief_form4(cik: str, meta: Dict, follow: Dict, session: requests.Session) -> Dict:
@@ -319,21 +408,58 @@ def _brief_form4(cik: str, meta: Dict, follow: Dict, session: requests.Session) 
     r = sec_utils._polite_get(session, _doc_url(cik, meta, doc))
     r.raise_for_status()
     s = summarize_form4(r.text)
-    who = f"{s['owner']} ({s['role']})"
+    who, stock = f"{s['owner']} ({s['role']})", s["ticker"] or s["issuer"]
+    if not s["buys"] and not s["sells"]:
+        return {"headline": f"{who}: routine filing on {stock} (awards, tax withholding or similar)",
+                "importance": LOW, "tickers": [], "points": ["No open-market buying or selling."],
+                "takeaway": {"meaning": "Nothing happened that says anything about the stock.",
+                             "if_you_own": "No action suggested by this filing.", "if_watching": "Ignore it."}}
+
+    prior = _prior_trades(s, session)
+    sentences = _issuer_explanations(s["issuer_cik"].zfill(10), s["owner"], session) if s["issuer_cik"] else []
+    why = classify_trade(s, sentences, len(prior))
+    change = stake_change_pct(s)
+    points = [why["reason"]]
+    points += [f"From {s['issuer']}'s own filing: “{x[:300]}”" for x in sentences[:2]]
+    if change is not None:
+        verb = "sold" if s["sells"] else "added"
+        points.append(f"That's {change}% of their holding {verb}; they now hold {s['shares_after']:,.0f} shares.")
+    if prior:
+        points.append(f"Similar trades in the past year: {len(prior)} (" + ", ".join(p["date"] for p in prior[:5]) + ").")
+
     if s["buys"] > 0:
-        imp = HIGH if s["buys"] >= 100_000 and not s["plan"] else MEDIUM
-        return {"headline": f"{who} bought {_usd(s['buys'])} of {s['ticker'] or s['issuer']} on the open market",
-                "importance": imp, "tickers": [s["ticker"]] if s["ticker"] else [],
-                "points": ["An open-market purchase with their own money, the most meaningful kind of insider trade."
-                           + (" It was under a pre-set plan, which says less." if s["plan"] else "")]}
-    if s["sells"] > 0:
-        big = s["sells"] >= 10_000_000 and not s["plan"]
-        return {"headline": f"{who} sold {_usd(s['sells'])} of {s['ticker'] or s['issuer']}",
-                "direction": "negative", "importance": MEDIUM if big else LOW, "tickers": [s["ticker"]] if s["ticker"] and big else [],
-                "points": ["Sold under a pre-set 10b5-1 plan, usually scheduled months ahead." if s["plan"] else
-                           "Insiders sell for many reasons (taxes, diversification), so a sale alone says little."]}
-    return {"headline": f"{who}: routine filing on {s['ticker'] or s['issuer']} (awards, tax withholding or similar)",
-            "importance": LOW, "tickers": [], "points": ["No open-market buying or selling."]}
+        imp = LOW if why["kind"] == "plan" else HIGH if s["buys"] >= 100_000 else MEDIUM
+        avg = s["buys"] / s["shares_bought"] if s["shares_bought"] else None
+        return {"headline": f"{who} bought {_usd(s['buys'])} of {stock} on the open market",
+                "importance": imp, "tickers": [s["ticker"]] if s["ticker"] else [], "points": points,
+                "takeaway": {
+                    "meaning": "An insider spent their own money on the stock, the most meaningful kind of insider trade."
+                               if why["kind"] != "plan" else "A pre-planned purchase says less than a one-off decision.",
+                    "if_you_own": "A mild positive. It doesn't change the business, so keep judging it on your original reasons.",
+                    "if_watching": f"They paid about ${avg:,.2f} a share. Compare that with today's price, and look at "
+                                   "the case for and against below." if avg else "Look at the case for and against below.",
+                }}
+
+    mechanical = why["kind"] in ("buyback", "plan", "tax", "estate")
+    small = change is not None and change < 5
+    imp = LOW if mechanical or small else HIGH if (change or 0) >= 20 else MEDIUM if s["sells"] >= 1_000_000 else LOW
+    brief = {"headline": f"{who} sold {_usd(s['sells'])} of {stock}" + (f" ({change}% of their stake)" if change else ""),
+             "direction": None if mechanical else "negative", "importance": imp, "points": points,
+             "tickers": [s["ticker"]] if s["ticker"] and imp != LOW else []}
+    if mechanical:
+        brief["verdict"] = {"label": "No signal", "tone": "neutral", "why": why["reason"]}
+        brief["takeaway"] = {"meaning": "This sale isn't an opinion on the stock. It would have happened anyway.",
+                             "if_you_own": "This is not a reason to sell.",
+                             "if_watching": "No new information here. Don't read it as bearish."}
+    elif small:
+        brief["verdict"] = {"label": "No signal", "tone": "neutral", "why": f"Only {change}% of their stake."}
+        brief["takeaway"] = {"meaning": "A small trim. Insiders sell for personal reasons all the time.",
+                             "if_you_own": "Not a reason to act on its own.", "if_watching": "Little information here."}
+    else:
+        brief["takeaway"] = {"meaning": "A meaningful sale with no plan or arrangement behind it. The filing doesn't say why.",
+                             "if_you_own": "Worth rechecking your reasons for owning it, especially if other insiders are selling too.",
+                             "if_watching": "A caution flag, not proof of a problem. See the evidence below."}
+    return brief
 
 
 def _brief_13f(cik: str, meta: Dict, follow: Dict, session: requests.Session) -> Dict:
@@ -369,9 +495,22 @@ def _brief_13f(cik: str, meta: Dict, follow: Dict, session: requests.Session) ->
     points.append("These are quarter-end holdings filed up to 45 days later, so positions may already have changed.")
     top = [c["ticker"] for c in sorted(new + added, key=lambda c: -c["est_value_change"]) if c.get("ticker")][:3]
     lead = f": top buy {top[0]}" if top else ""
+    age = (datetime.now() - datetime.fromisoformat(meta["report_date"])).days
+    moved = []
+    for t in top:
+        p0, p1 = pit.price_on(t, meta["report_date"]), pit.price_on(t, pit.today())
+        if p0 and p1:
+            moved.append(f"{t} {(p1 / p0 - 1) * 100:+.0f}%")
     return {"headline": f"{follow['name']} filed its 13F: {_count(len(new), 'new position')}, "
                         f"{_count(len(exited), 'exit')}{lead}",
-            "importance": HIGH, "points": points, "tickers": top}
+            "importance": HIGH, "points": points, "tickers": top,
+            "takeaway": {
+                "meaning": f"This shows what they held {age} days ago. They may have traded since.",
+                "if_you_own": "If they exited something you own, find out why before reacting. Funds sell for many reasons, "
+                              "including needing cash.",
+                "if_watching": ("Since that date: " + ", ".join(moved) + ". " if moved else "")
+                               + "A big position (over 5% of the portfolio) signals more conviction than a small one.",
+            }}
 
 
 def _submissions_13f(cik: str, session: requests.Session) -> List[Dict]:
@@ -404,7 +543,18 @@ def _brief_8k(cik: str, meta: Dict, follow: Dict, session: requests.Session) -> 
         imp, headline = HIGH, f"{follow['name']}: {said[0] if said else 'material negative event'}"
     if "5.02" in items:
         imp = max_imp(imp, MEDIUM)
-    return {"headline": headline, "importance": imp, "points": points, "tickers": [ticker] if ticker else []}
+    takeaway = {"meaning": "A signed agreement or acquisition can change the business." if imp == HIGH else
+                "Financing or housekeeping: usually no change to the investment case.",
+                "if_you_own": "Read the agreement summary and judge how much it changes revenue or risk."
+                if imp == HIGH else "Usually no action needed, unless the debt or share count is large for the company.",
+                "if_watching": "Check whether the price has already moved on the news."
+                if imp == HIGH else "Nothing here to act on."}
+    if "2.02" in items:
+        takeaway = {"meaning": "Results are out. Milestone doesn't extract earnings figures yet, so read the release.",
+                    "if_you_own": "Compare revenue, margins and guidance with what you expected.",
+                    "if_watching": "See how the stock reacted before acting: big moves after earnings often continue or reverse."}
+    return {"headline": headline, "importance": imp, "points": points, "tickers": [ticker] if ticker else [],
+            "takeaway": takeaway}
 
 
 def max_imp(a: str, b: str) -> str:
@@ -424,9 +574,25 @@ def _brief_periodic(cik: str, meta: Dict, follow: Dict, session: requests.Sessio
     if not points:
         points.append("No supply-bottleneck or pricing-power language detected.")
     ticker = _ticker_for_cik(cik, session)
-    return {"headline": f"{follow['name']} filed its {meta['form']}" + (": scarcity language found" if tight["mentions"] else ""),
-            "importance": HIGH if tight["mentions"] >= 2 else MEDIUM, "points": points,
-            "tickers": [ticker] if ticker else []}
+    # What changed since its previous report of the same type is the news, not the level.
+    prev = next((f for f in pit.all_filings(cik, session)
+                 if f["form"] == meta["form"] and f["filing_date"] < meta["filing_date"]), None)
+    before = None
+    if prev:
+        old = sec_utils.fetch_filing_text(cik, prev, session)
+        before = bottleneck_detector.scan_own_filing(old, prev["form"])["mentions"] if old else None
+    delta = (f"Scarcity passages: {tight['mentions']} now vs {before} in its previous {meta['form']}."
+             if before is not None else f"Scarcity passages: {tight['mentions']}.")
+    points.insert(0, delta)
+    rising = before is not None and tight["mentions"] > before
+    return {"headline": f"{follow['name']} filed its {meta['form']}"
+                        + (": scarcity language rising" if rising else ""),
+            "importance": HIGH if rising and tight["mentions"] >= 2 else MEDIUM if rising else LOW, "points": points,
+            "tickers": [ticker] if ticker else [],
+            "takeaway": {"meaning": "More talk of tight supply than last time, which can come before pricing power."
+                         if rising else "No increase in scarcity language compared with its last report.",
+                         "if_you_own": "Check that the growth you own it for is still showing up.",
+                         "if_watching": "Worth a closer look." if rising else "Nothing new here on bottlenecks."}}
 
 
 def _brief_stake(filing: Dict, follow: Dict, session: requests.Session) -> Dict:
@@ -509,6 +675,11 @@ def scan_deal_8k(filing: Dict, filer: Dict, follows: List[Dict], session: reques
             "points": [f"“{hit['evidence']}”", f"Disclosed by {filer['name']}, not by {f['name']}, whose own filings may never mention it."]
             + ([f"Amount from: “{amt['amount_sentence'][:240]}”"] if amt else []),
             "tickers": [ticker] if ticker else [],
+            "takeaway": {"meaning": f"{f['name']} putting money in is a real vote of confidence." if hit["relationship"] == "invested"
+                         else "A partnership announcement. On their own these often fade, especially at small companies.",
+                         "if_you_own": "Judge how much this changes the business, not just the headline.",
+                         "if_watching": "In our history, investments held up better than announced agreements. "
+                                        "Check whether the price has already jumped."},
         }})
     return out
 
@@ -712,7 +883,7 @@ def _complete(alert_id: int, brief: Dict, session: requests.Session) -> None:
             except Exception:
                 continue
     brief["research"] = research
-    brief["verdict"] = verdict(brief["importance"], research, brief.get("direction"))
+    brief.setdefault("verdict", verdict(brief["importance"], research, brief.get("direction")))
     _finish(alert_id, brief)
     deliver(get_alert(alert_id))
 
