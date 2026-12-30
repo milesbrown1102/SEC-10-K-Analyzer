@@ -1,0 +1,2 @@
+# Test-only dependencies
+httpx==0.28.1

@@ -21,3 +21,8 @@ node_modules/
 web/node_modules/
 web/dist/
 web/tsconfig.tsbuildinfo
+
+# Local secrets and personal settings
+.env
+.env.*
+!.env.example

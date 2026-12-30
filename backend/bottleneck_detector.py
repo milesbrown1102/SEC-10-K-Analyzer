@@ -21,6 +21,7 @@ import requests
 
 from universal_section_extractor import extract_all_sections
 from . import db, sec_utils
+from .negation import has_affirmed
 
 # How it works: a sentence counts toward a category when it contains BOTH a
 # constraint cue (shortage, constrained, limited number of suppliers, lead
@@ -178,11 +179,11 @@ def detect_bottleneck_signals(sections: Dict[str, str]) -> List[Dict]:
         if sent in seen or _NOISE.search(sent):
             continue
         seen.add(sent)
-        if CONSTRAINT_CUES.search(sent):
+        if has_affirmed(CONSTRAINT_CUES, sent):
             for key, subject_re in _SUBJECT_RES.items():
                 if subject_re.search(sent):
                     hits[key].append(sent)
-        if BUILDOUT_CUES.search(sent) and BUILDOUT_SUBJECTS.search(sent):
+        if has_affirmed(BUILDOUT_CUES, sent) and BUILDOUT_SUBJECTS.search(sent):
             hits["capacity_buildout"].append(sent)
 
     labels = {k: v["label"] for k, v in BOTTLENECK_CATEGORIES.items()}
@@ -258,7 +259,7 @@ def detect_own_tightness(mda_text: str) -> Dict:
     hits = []
     seen = set()
     for sent in _sentences(mda_text or ""):
-        if sent in seen or not TIGHTNESS_CUES.search(sent):
+        if sent in seen or not has_affirmed(TIGHTNESS_CUES, sent):
             continue
         if _COST_CONTEXT.search(sent) and not re.search(r"(?i)\bsupply\b", sent):
             continue
@@ -281,7 +282,7 @@ def scan_own_filing(content: str, form: str) -> Dict:
     return detect_own_tightness(mda)
 
 
-TIGHTNESS_CACHE_VERSION = "v2"
+TIGHTNESS_CACHE_VERSION = "v3"  # v3: negated matches no longer count
 
 
 def supplier_tightness(ticker: str, as_of: str, session: requests.Session) -> Optional[Dict]:

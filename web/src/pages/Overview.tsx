@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ArrowRight, Sparkles } from "lucide-react";
 import { apiOrNull, api } from "../lib/api";
 import { industryName, pct, shortDate, titleCase, usd } from "../lib/format";
-import { Badge, Card, Delta, Empty, Skeleton, Stat } from "../components/ui";
+import { Badge, Callout, Card, Delta, Empty, Skeleton, Stat } from "../components/ui";
 import { MiniStack } from "../components/charts";
 import { TickerSearch } from "../components/Layout";
 
@@ -20,6 +20,8 @@ export default function Overview() {
   const opp = useQuery({ queryKey: ["opportunities"], queryFn: () => apiOrNull("/opportunities/latest") });
   const scan = useQuery({ queryKey: ["scan"], queryFn: () => apiOrNull("/scanner/latest") });
   const funds = useQuery({ queryKey: ["institutions"], queryFn: () => apiOrNull("/institutions/latest") });
+  const fresh = useQuery({ queryKey: ["freshness"], queryFn: () => api("/freshness"), refetchInterval: 300_000 });
+  const stale = (fresh.data ?? []).filter((f: any) => f.stale);
   const insiders = useQuery({ queryKey: ["insider-clusters", 90], queryFn: () => api("/insiders/clusters?days=90&min_buyers=2") });
 
   const industries = opp.data?.industries ?? [];
@@ -31,6 +33,14 @@ export default function Overview() {
 
   return (
     <div className="space-y-10">
+      {stale.length > 0 && (
+        <Callout tone="caution">
+          <span className="font-medium text-ink">Some data is out of date.</span>{" "}
+          {stale.map((f: any) => `${f.dataset}${f.age_days != null ? ` (${Math.round(f.age_days)} days old)` : ""}`).join(", ")}.
+          {" "}Refreshes run automatically while Milestone is running.
+          {stale.filter((f: any) => f.note).map((f: any) => <div key={f.dataset} className="mt-1 text-xs text-ink-3">{f.note}</div>)}
+        </Callout>
+      )}
       <section className="relative overflow-hidden rounded-3xl border border-line bg-surface px-6 py-10 sm:px-10 sm:py-14">
         <div className="pointer-events-none absolute -right-24 -top-24 h-72 w-72 rounded-full bg-accent/20 blur-3xl" />
         <div className="relative max-w-3xl">

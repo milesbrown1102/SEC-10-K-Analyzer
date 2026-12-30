@@ -33,7 +33,7 @@ def _make_session():
     """Create a robust requests session with retries and rate limiting"""
     s = requests.Session()
     s.headers.update({
-        "User-Agent": "MilesBrown-SEC10K-Analyzer/1.0 (miles@example.com)",
+        "User-Agent": __import__("backend.sec_utils", fromlist=["x"]).USER_AGENT,
         "Accept-Encoding": "gzip, deflate",
     })
     retries = Retry(total=5, backoff_factor=0.6, status_forcelist=[429, 500, 502, 503, 504])

@@ -17,31 +17,43 @@ background task and returns immediately; poll /scanner/status or
 /scanner/results/{run_id} for progress and results.
 """
 
+import logging
 import os
 import threading
 import time
 from typing import List, Optional
 
-from fastapi import BackgroundTasks, FastAPI, HTTPException
+from typing import Literal
+
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Path, Query
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from . import (
-    aftermath, alerts, backtest, bottleneck_detector, company_profile, db, historical_pipeline, industry_radar, insider_trading,
+    aftermath, alerts, backtest, bottleneck_detector, company_profile, db, disclosure_diff, freshness, historical_pipeline, industry_radar, insider_trading,
     opportunities,
     institutional_holdings, point_in_time, radar_backtest, scanner_pipeline, scoring, sec_utils,
 )
 
-app = FastAPI(title="SEC 10-K Analyzer — Bottleneck Scanner API", version="0.1.0")
+from .security import CrossSiteWriteGuard, allowed_origins  # noqa: E402
 
-# Permissive CORS since this is a local dev tool today; tighten this once
-# it's actually deployed somewhere React will be served from a real origin.
+app = FastAPI(title="Milestone API", version="0.2.0")
+
+# Only the app's own origins may read responses or send writes; see security.py.
+app.add_middleware(CrossSiteWriteGuard)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=allowed_origins(),
+    allow_methods=["GET", "POST", "DELETE"],
+    allow_headers=["Content-Type"],
 )
+
+# Shared input shapes. Validating at the edge turns bad input into a 422
+# instead of an exception deep in a pipeline (previously HTTP 500).
+TICKER = r"^[A-Za-z][A-Za-z0-9.\-]{0,9}$"
+CIK = r"^\d{1,10}$"
+DATE = r"^\d{4}-\d{2}-\d{2}$"
+TickerPath = Path(..., pattern=TICKER)
 
 # Initialized at import time rather than only in an on_event("startup")
 # handler: FastAPI's startup event only fires under a real ASGI lifespan
@@ -56,7 +68,7 @@ _scan_in_progress = False
 
 
 class ScanRequest(BaseModel):
-    watchlist: Optional[List[str]] = None
+    watchlist: Optional[List[str]] = Field(default=None, max_length=25)
 
 
 def _run_scan_background(watchlist: Optional[List[str]]):
@@ -96,7 +108,7 @@ def scan_status():
 
 
 @app.get("/scanner/runs")
-def list_runs(limit: int = 20):
+def list_runs(limit: int = Query(20, ge=1, le=500)):
     return db.list_scan_runs(limit)
 
 
@@ -129,8 +141,8 @@ def latest_results():
 # =============================================================================
 
 class HistoricalRequest(BaseModel):
-    ticker: str
-    max_years: int = 6
+    ticker: str = Field(pattern=TICKER)
+    max_years: int = Field(default=6, ge=1, le=15)
 
 
 @app.post("/historical/run")
@@ -145,7 +157,7 @@ def run_historical(req: HistoricalRequest):
 
 
 @app.get("/historical/{ticker}/aftermath")
-def historical_aftermath(ticker: str, filing_date: str):
+def historical_aftermath(ticker: str = TickerPath, filing_date: str = Query(..., pattern=DATE)):
     """What happened in the 12 months after one of this company's 10-Ks."""
     result = aftermath.filing_aftermath(ticker, filing_date)
     if result.get("error"):
@@ -154,7 +166,7 @@ def historical_aftermath(ticker: str, filing_date: str):
 
 
 @app.get("/historical/{ticker}")
-def get_historical(ticker: str):
+def get_historical(ticker: str = TickerPath):
     trend = historical_pipeline.get_stored_historical_trend(ticker)
     if not trend:
         raise HTTPException(
@@ -178,7 +190,7 @@ _inst_last_error: Optional[str] = None
 
 
 class InstitutionsRequest(BaseModel):
-    ciks: Optional[List[str]] = None
+    ciks: Optional[List[str]] = Field(default=None, max_length=50)
 
 
 def _run_institutions_background(ciks: Optional[List[str]]):
@@ -334,7 +346,7 @@ def latest_radar():
 
 
 @app.get("/radar/company/{ticker}")
-def radar_company(ticker: str):
+def radar_company(ticker: str = TickerPath):
     """
     Drill-down for any ticker: the full tightness detector on its latest
     10-K/10-Q, valuation, growth, trend, a standalone buy score (no
@@ -373,8 +385,8 @@ def radar_company(ticker: str):
 
 
 class UniverseItem(BaseModel):
-    ticker: str
-    note: str = ""
+    ticker: str = Field(pattern=TICKER)
+    note: str = Field(default="", max_length=200)
 
 
 @app.get("/universe")
@@ -438,13 +450,23 @@ def insiders_status():
 
 
 @app.get("/insiders/clusters")
-def insider_clusters(days: int = 90, min_buyers: int = 2, min_total_value: float = 100_000):
-    return {"days": days, "covers_through": insider_trading.bulk_covers_through(),
-            "clusters": insider_trading.cluster_buys(days, min_buyers, min_total_value=min_total_value)}
+def insider_clusters(days: int = Query(90, ge=1, le=730), min_buyers: int = Query(2, ge=1, le=50),
+                     min_total_value: float = Query(100_000, ge=0)):
+    window = freshness.insider_window(days)
+    return {"days": days, "covers_through": window["covers_through"], "as_of": window["as_of"],
+            "note": window["note"],
+            "clusters": insider_trading.cluster_buys(days, min_buyers, as_of=window["as_of"],
+                                                     min_total_value=min_total_value)}
+
+
+@app.get("/freshness")
+def data_freshness():
+    """How current each dataset is, with a plain note when something is out of date."""
+    return freshness.report()
 
 
 @app.get("/insiders/{ticker}")
-def insider_ticker(ticker: str, days: int = 365):
+def insider_ticker(ticker: str = TickerPath, days: int = Query(365, ge=1, le=3650)):
     session = sec_utils.make_sec_session()
     cik = sec_utils.get_cik_for_ticker(ticker, session)
     if not cik:
@@ -550,7 +572,7 @@ def latest_opportunities():
 
 
 @app.get("/company/{ticker}/profile")
-def company_profile_endpoint(ticker: str):
+def company_profile_endpoint(ticker: str = TickerPath):
     """Everything about one company: what it does, funds and when they bought, insiders,
     connections, buy score, and a case for / against built from the evidence."""
     result = company_profile.build_profile(ticker)
@@ -560,7 +582,7 @@ def company_profile_endpoint(ticker: str):
 
 
 @app.get("/search")
-def search(q: str, limit: int = 8):
+def search(q: str = Query(..., max_length=100), limit: int = Query(8, ge=1, le=50)):
     """Ticker / company-name lookup over SEC's ticker list, exact ticker first."""
     q = q.strip().upper()
     if not q:
@@ -586,8 +608,30 @@ def search(q: str, limit: int = 8):
     return out
 
 
+@app.get("/disclosures/{ticker}/filings")
+def disclosure_filings(ticker: str = TickerPath, form: Literal["10-K", "10-Q"] = "10-K"):
+    session = sec_utils.make_sec_session()
+    cik = sec_utils.get_cik_for_ticker(ticker, session)
+    if not cik:
+        raise HTTPException(status_code=404, detail=f"No SEC filer found for '{ticker}'")
+    return disclosure_diff.comparable_filings(cik, session, form)
+
+
+@app.get("/disclosures/{ticker}/compare")
+def disclosure_compare(ticker: str = TickerPath,
+                       section: Literal["risk_factors", "mda"] = "risk_factors",
+                       form: Literal["10-K", "10-Q"] = "10-K",
+                       current: Optional[str] = Query(None, pattern=r"^[\d-]{18,20}$"),
+                       prior: Optional[str] = Query(None, pattern=r"^[\d-]{18,20}$")):
+    """What changed in a section between two of the company's filings, with both passages."""
+    try:
+        return disclosure_diff.compare_filings(ticker, sec_utils.make_sec_session(), section, form, current, prior)
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
 @app.get("/prices/{ticker}")
-def prices(ticker: str, years: float = 3.0):
+def prices(ticker: str = TickerPath, years: float = Query(3.0, gt=0, le=20)):
     """Daily adjusted closes (weekly when the range is over 2 years), plus SPY over the same range."""
     from datetime import date, timedelta
     start = (date.today() - timedelta(days=int(365 * years))).isoformat()
@@ -610,10 +654,10 @@ def prices(ticker: str, years: float = 3.0):
 # =============================================================================
 
 class FollowRequest(BaseModel):
-    cik: str
-    name: str
-    kind: str
-    ticker: Optional[str] = None
+    cik: str = Field(pattern=CIK)
+    name: str = Field(min_length=1, max_length=200)
+    kind: Literal["company", "fund", "person"]
+    ticker: Optional[str] = Field(default=None, pattern=TICKER)
 
 
 class ReadRequest(BaseModel):
@@ -621,7 +665,8 @@ class ReadRequest(BaseModel):
 
 
 @app.get("/alerts")
-def get_alerts(limit: int = 100, importance: Optional[str] = None):
+def get_alerts(limit: int = Query(100, ge=1, le=500),
+               importance: Optional[Literal["high", "medium", "low"]] = None):
     return alerts.list_alerts(limit, importance)
 
 
@@ -655,7 +700,7 @@ def get_follows():
 
 
 @app.get("/follows/search")
-def search_follows(q: str):
+def search_follows(q: str = Query(..., min_length=2, max_length=100)):
     return alerts.search_followable(q, sec_utils.make_sec_session())
 
 
@@ -672,7 +717,7 @@ def add_follow(req: FollowRequest):
 
 
 @app.delete("/follows/{cik}")
-def delete_follow(cik: str):
+def delete_follow(cik: str = Path(..., pattern=CIK)):
     alerts.remove_follow(cik)
     return alerts.list_follows()
 
@@ -766,8 +811,10 @@ def _scheduled_jobs():
 
 
 def _scheduler_loop():
+    # First check soon after startup: the backend often doesn't stay up for a
+    # full interval, and waiting 30 minutes meant overdue refreshes never ran.
+    time.sleep(120)
     while True:
-        time.sleep(SCHEDULER_INTERVAL_SECONDS)
         _schedule_state["last_check"] = time.time()
         try:
             for name, ts, start in _scheduled_jobs():
@@ -775,7 +822,9 @@ def _scheduler_loop():
                     _schedule_state["last_started"][name] = time.time()
                     break  # one job per check, so SEC isn't hit by three at once
         except Exception:
-            pass  # never let the scheduler thread die
+            # Never let the scheduler thread die, but don't hide the failure.
+            logging.getLogger("milestone.scheduler").exception("scheduled refresh check failed")
+        time.sleep(SCHEDULER_INTERVAL_SECONDS)
 
 
 if _schedule_state["enabled"]:

@@ -51,7 +51,7 @@ DEAL_LOOKBACK_DAYS = 90
 CAPEX_THRESHOLD_PCT = 25.0
 # Bump when detector or matching logic changes, so cached per-filing
 # signals are recomputed rather than silently reused.
-SIGNAL_CACHE_VERSION = "v1"
+SIGNAL_CACHE_VERSION = "v2"  # v2: negation-aware detector
 
 UNIVERSE = sorted({t for entry in SUPPLIER_TAXONOMY for t in entry["suppliers"]})
 
@@ -168,8 +168,11 @@ def _commercial_deal(ticker: str, as_of: str, session: requests.Session) -> bool
     return False
 
 
-def snapshot(as_of: str, session: requests.Session) -> List[Dict]:
-    """One row per universe ticker with a price on as_of: raw factors, score, forward returns."""
+def snapshot(as_of: str, session: requests.Session, valuation_cutoffs: Optional[tuple] = None) -> List[Dict]:
+    """
+    One row per universe ticker with a price on as_of: raw factors, score,
+    forward returns. `valuation_cutoffs` must come from earlier dates only.
+    """
     state = mega_cap_state(as_of, session)
     ctx = supplier_context(state)
     ranks = _market_control_leaders(ctx, as_of, session)
@@ -200,6 +203,7 @@ def snapshot(as_of: str, session: requests.Session) -> List[Dict]:
             valuation=val,
             own_tightness=tight,
             insider=insider,
+            valuation_cutoffs=valuation_cutoffs or (None, None),
         )
         row = {
             "date": as_of, "ticker": ticker, "score": score["score"],
@@ -330,7 +334,10 @@ def run_backtest(start: str = START_DATE, session: Optional[requests.Session] = 
     dates = quarter_ends(start, end)
     rows: List[Dict] = []
     for i, d in enumerate(dates):
-        rows.extend(snapshot(d, session))
+        # Valuation cut-offs from earlier quarters only (expanding window), so
+        # no score uses the distribution of values not yet observed.
+        cutoffs = scoring.tercile_cutoffs([r["growth_adjusted_sales_yield"] for r in rows])
+        rows.extend(snapshot(d, session, cutoffs))
         if progress:
             progress(i + 1, len(dates), d)
     report = {
@@ -340,6 +347,7 @@ def run_backtest(start: str = START_DATE, session: Optional[requests.Session] = 
         "universe": UNIVERSE,
         "mega_caps": DEFAULT_WATCHLIST,
         "weights": scoring.current_weights(),
+        "valuation_cutoffs": "expanding window: terciles of earlier quarters only (none until 40 observations)",
         "rows": rows,
         "analysis": analyze(rows),
     }

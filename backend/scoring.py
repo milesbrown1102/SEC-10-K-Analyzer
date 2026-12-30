@@ -68,14 +68,28 @@ def current_weights() -> Dict[str, int]:
     }
 
 
-def _valuation_points(gasy: Optional[float]) -> int:
-    if gasy is None:
+def _valuation_points(gasy: Optional[float], cutoffs: Optional[tuple] = None) -> int:
+    """
+    `cutoffs` = (full, half). The live score uses the constants above (all
+    history is known today). The backtest must pass cut-offs computed only
+    from earlier dates, or it scores 2017 with knowledge of 2026.
+    """
+    full, half = cutoffs or (VALUATION_FULL_AT, VALUATION_HALF_AT)
+    if gasy is None or full is None:
         return 0
-    if gasy >= VALUATION_FULL_AT:
+    if gasy >= full:
         return POINTS_VALUATION
-    if gasy >= VALUATION_HALF_AT:
+    if gasy >= half:
         return round(POINTS_VALUATION / 2)
     return 0
+
+
+def tercile_cutoffs(values: list, min_obs: int = 40) -> tuple:
+    """(top-third, middle-third) boundaries of `values`, or (None, None) with too little history."""
+    xs = sorted(v for v in values if v is not None)
+    if len(xs) < min_obs:
+        return (None, None)
+    return (xs[int(len(xs) * 2 / 3)], xs[int(len(xs) / 3)])
 
 
 def compute_buy_score(
@@ -88,6 +102,7 @@ def compute_buy_score(
     valuation: Optional[Dict] = None,
     own_tightness: Optional[Dict] = None,
     insider: Optional[Dict] = None,
+    valuation_cutoffs: Optional[tuple] = None,
 ) -> Dict:
     """
     Returns {'ticker', 'score' (0-100), 'breakdown': [{'key','factor','points','max','why'}, ...]}.
@@ -115,10 +130,12 @@ def compute_buy_score(
     gasy = valuation.get("growth_adjusted_sales_yield")
     growth = valuation.get("revenue_growth_annual")
     sy = valuation.get("sales_yield")
-    add("valuation", "Valuation vs growth (sales yield × revenue growth)", _valuation_points(gasy),
-        POINTS_VALUATION,
-        f"Price/sales {1 / sy:.1f}x with {growth:+.0f}% revenue growth → {gasy:.2f} "
-        f"(full points ≥ {VALUATION_FULL_AT}, half ≥ {VALUATION_HALF_AT})"
+    full_at, half_at = valuation_cutoffs or (VALUATION_FULL_AT, VALUATION_HALF_AT)
+    add("valuation", "Valuation vs growth (sales yield × revenue growth)",
+        _valuation_points(gasy, valuation_cutoffs), POINTS_VALUATION,
+        (f"Price/sales {1 / sy:.1f}x with {growth:+.0f}% revenue growth → {gasy:.2f} "
+         + (f"(full points ≥ {full_at:.2f}, half ≥ {half_at:.2f})" if full_at is not None
+            else "(not scored yet: too little earlier history for cut-offs)"))
         if gasy is not None and sy else
         f"Revenue shrank {growth:.0f}% last fiscal year — no growth to pay for"
         if growth is not None and growth <= 0 else "Valuation data unavailable")

@@ -13,6 +13,7 @@ function addedLabel(p: number | null) {
 import { Badge, Callout, Card, Delta, Empty, ErrorNote, Skeleton } from "../components/ui";
 import { PriceChart, ScoreRing } from "../components/charts";
 import { relationshipBadge } from "./Overview";
+import DisclosureChanges from "../components/DisclosureChanges";
 
 function Metric({ label, value, sub }: { label: string; value: string; sub?: string }) {
   return (
@@ -196,6 +197,8 @@ export default function Company() {
           })}
         </div>
       </Card>
+
+      <DisclosureChanges ticker={t} />
 
       <FilingHistory ticker={t} />
     </div>

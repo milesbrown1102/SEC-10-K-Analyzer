@@ -99,7 +99,10 @@ function Insiders() {
   return (
     <Card pad={false}>
       <div className="flex flex-wrap items-center justify-between gap-3 px-6 pt-6">
-        <p className="max-w-2xl text-sm text-ink-3">Two or more officers or directors buying on the open market with their own money. Insiders sell for many reasons but buy for essentially one.</p>
+        <div className="max-w-2xl text-sm text-ink-3">
+          <p>Two or more officers or directors buying on the open market with their own money. Insiders sell for many reasons but buy for essentially one.</p>
+          {q.data?.note && <p className="mt-2 text-warn">{q.data.note}</p>}
+        </div>
         <div className="flex gap-3 text-sm">
           <select value={days} onChange={(e) => setDays(Number(e.target.value))} className="rounded-lg border border-line bg-raised px-2 py-1 text-ink">
             {[30, 90, 180, 365].map((d) => <option key={d} value={d}>Last {d} days</option>)}</select>

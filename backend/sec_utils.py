@@ -15,6 +15,8 @@ Every network call here is cached through backend.db so re-running the
 scanner doesn't re-hit SEC for data that hasn't changed.
 """
 
+import logging
+import os
 import re
 import time
 from typing import Dict, List, Optional
@@ -29,10 +31,29 @@ from . import db
 TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK{cik}.json"
 
+def _load_dotenv() -> None:
+    """Read KEY=value lines from the git-ignored .env at the project root."""
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
+    if not os.path.exists(path):
+        return
+    with open(path) as fh:
+        for raw in fh:
+            if "=" in raw and not raw.lstrip().startswith("#"):
+                key, _, value = raw.strip().partition("=")
+                os.environ.setdefault(key.strip(), value.strip().strip('"'))
+
+
 # SEC asks every requester to identify themselves with a real contact so
 # they can reach out if a client is misbehaving instead of just blocking
-# it. Change the email below if this isn't the right contact.
-USER_AGENT = "SEC10K-Analyzer-BottleneckScanner/1.0 (milesbrown1102@gmail.com)"
+# it. The contact comes from SEC_USER_AGENT (environment or .env), so it
+# isn't published with the code.
+_load_dotenv()
+USER_AGENT = os.environ.get("SEC_USER_AGENT", "").strip()
+if not USER_AGENT:
+    logging.getLogger(__name__).warning(
+        "SEC_USER_AGENT is not set. SEC asks every client to identify itself with a contact, "
+        "e.g. 'Milestone Research you@example.com', and may block anonymous traffic. Set it in .env.")
+    USER_AGENT = "Milestone research tool (contact not configured)"
 
 _MIN_REQUEST_INTERVAL = 0.15  # be a good citizen; SEC rate-limits aggressively
 

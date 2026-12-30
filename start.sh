@@ -43,7 +43,7 @@ if curl -s -m 2 -o /dev/null http://localhost:8501; then
     echo "App already running on :8501"
 else
     echo "Starting app on :8501 (log: $LOGS/streamlit.log)"
-    nohup streamlit run app_beautiful_final.py --server.headless true --server.port 8501 \
+    nohup streamlit run app_beautiful_final.py --server.headless true --server.port 8501 --server.address 127.0.0.1 \
         > "$LOGS/streamlit.log" 2>&1 &
 fi
 

@@ -5,6 +5,8 @@ Reads between the lines, detects hidden risks, and augments with web search
 """
 
 import re
+
+from backend.negation import affirmed
 import json
 import requests
 from typing import Dict, List, Tuple
@@ -50,12 +52,23 @@ class InferenceEngine:
             },
             'accounting_concerns': {
                 'patterns': [
-                    r'restat(?:e|ing|ement)',
-                    r'material\s+weakness',
+                    # Not bare "restat...": "Amended and Restated Certificate of
+                    # Incorporation" sits in nearly every 10-K's exhibit list and
+                    # flagged every company (8 of 8 in the 2026 audit).
+                    r'restatement\s+of\s+(?:our|its|the|previously)',
+                    r'restated\s+(?:our|its|the)\s+(?:previously\s+issued\s+)?(?:consolidated\s+)?financial\s+statements',
+                    r'non-reliance\s+on\s+previously\s+issued',
+                    r'should\s+no\s+longer\s+be\s+relied\s+upon',
+                    # Only a material weakness that was found, existed or is being
+                    # fixed. Every auditor's report says "assessing the risk that a
+                    # material weakness exists", which is procedure, not a finding.
+                    r'(?:identified|have|has|had|existence\s+of|due\s+to|remediat\w+|resulting\s+from|disclosed)\s+'
+                    r'(?:a\s+|the\s+|certain\s+|two\s+|several\s+|multiple\s+)?material\s+weakness',
+                    r'material\s+weakness(?:es)?\s+(?:was|were|existed|identified|related\s+to|in\s+our)',
+                    r'(?:internal\s+control|disclosure\s+controls)[^.]{0,80}\s+(?:were|was)\s+not\s+effective',
                     r'ineffective\s+(?:internal\s+)?controls',
-                    r'change\s+in\s+account(?:ing|ants)',
-                    r'delay(?:ed)?\s+filing',
-                    r'going\s+concern',
+                    r'(?:dismissed|change\s+in)\s+(?:our\s+)?(?:independent\s+)?(?:registered\s+public\s+)?accountants?',
+                    r'substantial\s+doubt[^.]{0,80}going\s+concern',
                 ],
                 'inference': "Accounting issues often precede larger problems",
                 'questions': [
@@ -164,21 +177,26 @@ class InferenceEngine:
         """
         insights = []
         
-        # Combine all text for analysis
-        full_text = ' '.join(sections.values()).lower()
+        # Combine the narrative sections. Exhibit lists and the table of
+        # contents only name documents ("Restated Certificate of
+        # Incorporation") and produced false red flags.
+        skip = {'item_15', 'exhibits', 'item_16', 'form_summary', '_table_of_contents'}
+        full_text = ' '.join(v for k, v in sections.items() if k not in skip).lower()
         
-        # Check for red flags
+        # Check for red flags. A match only counts when it isn't negated:
+        # "there was no material weakness" is boilerplate, not a red flag.
+        sentences = [s for s in re.split(r"(?<=[.;])\s+", full_text) if s.strip()]
         for category, config in self.red_flag_patterns.items():
             evidence = []
+            matches = []
             for pattern in config['patterns']:
-                matches = re.findall(pattern, full_text, re.IGNORECASE)
-                if matches:
-                    # Find the actual sentence containing the match
-                    sentences = full_text.split('.')
-                    for sentence in sentences:
-                        if any(match in sentence.lower() for match in matches):
-                            evidence.append(sentence.strip()[:200])
-                            break
+                compiled = re.compile(pattern, re.IGNORECASE)
+                for sentence in sentences:
+                    hits = affirmed(compiled, sentence)
+                    if hits:
+                        matches.append(hits[0].group(0))
+                        evidence.append(sentence.strip()[:200])
+                        break
             
             if evidence:
                 confidence = min(1.0, len(evidence) * 0.3)  # More evidence = higher confidence

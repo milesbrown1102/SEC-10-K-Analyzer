@@ -1,4 +1,14 @@
+# Runtime dependencies (backend + legacy Streamlit app).
+# Versions are the ones verified in the 2026-12-30 audit (Python 3.9).
+fastapi>=0.110,<1
+uvicorn>=0.27
+pydantic>=2,<3
+requests>=2.31
+beautifulsoup4>=4.12
+lxml>=5
+pandas>=2.0,<3
+numpy>=1.26
+scipy>=1.11
+scikit-learn>=1.3
+yfinance>=0.2.40
 streamlit
-requests
-beautifulsoup4
-pandas
